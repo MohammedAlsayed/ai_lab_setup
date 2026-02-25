@@ -1,0 +1,12 @@
+# Evidently UI - PostgreSQL storage (used by evidently-service in Docker)
+# Database is the Evidently Postgres container (postgres:5432 on ailab network).
+
+storage:
+  type: sql
+
+database:
+  url: postgresql://evidently_user:evidently_password@postgres:5432/evidently
+
+dataset_storage:
+  type: fsspec
+  path: workspace

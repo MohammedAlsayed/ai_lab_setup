@@ -1,0 +1,16 @@
+# Soda Core data source configuration
+# See https://docs.soda.io/soda-core/configuration.html
+# Example: Postgres (e.g. Evidently's DB or your own). For Pandas, use type: pandas and different config.
+
+data_source postgres_evidently:
+  type: postgres
+  host: postgres
+  port: 5432
+  username: evidently_user
+  password: evidently_password
+  database: evidently
+
+# Example for a local Pandas-based scan (when running with soda-pandas):
+# data_source pandas_df:
+#   type: pandas
+#   path: /path/to/data.csv

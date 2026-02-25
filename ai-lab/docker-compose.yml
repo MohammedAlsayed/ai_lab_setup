@@ -1,0 +1,262 @@
+# AI Lab - Single VM stack: ClearML + Evidently + optional proxy
+# Run from ai-lab/: docker compose up -d
+# URLs: ClearML http://192.168.100.22:8080, Evidently http://192.168.100.22:8000
+
+services:
+  # ---------- ClearML ----------
+  apiserver:
+    image: clearml/server:latest
+    platform: linux/amd64
+    container_name: clearml-apiserver
+    command: [apiserver]
+    restart: unless-stopped
+    volumes:
+      - clearml_logs:/var/log/clearml
+      - clearml_config:/opt/clearml/config
+      - clearml_fileserver:/mnt/fileserver
+    depends_on:
+      - redis
+      - mongo
+      - elasticsearch
+      - fileserver
+    environment:
+      CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
+      CLEARML_ELASTIC_SERVICE_PORT: "9200"
+      CLEARML_MONGODB_SERVICE_HOST: mongo
+      CLEARML_MONGODB_SERVICE_PORT: "27017"
+      CLEARML_REDIS_SERVICE_HOST: redis
+      CLEARML_REDIS_SERVICE_PORT: "6379"
+      CLEARML_SERVER_DEPLOYMENT_TYPE: linux
+      CLEARML__apiserver__pre_populate__enabled: "true"
+      CLEARML__apiserver__pre_populate__zip_files: "/opt/clearml/db-pre-populate"
+      CLEARML__apiserver__pre_populate__artifacts_path: "/mnt/fileserver"
+      CLEARML__services__async_urls_delete__enabled: "true"
+      CLEARML__services__async_urls_delete__fileserver__url_prefixes: "[${CLEARML_FILES_HOST:-}]"
+      CLEARML__secure__credentials__services_agent__user_key: ${CLEARML_AGENT_ACCESS_KEY:-}
+      CLEARML__secure__credentials__services_agent__user_secret: ${CLEARML_AGENT_SECRET_KEY:-}
+    ports:
+      - "8008:8008"
+    networks:
+      - ailab
+
+  elasticsearch:
+    image: elasticsearch:8.17.0
+    container_name: clearml-elastic
+    restart: unless-stopped
+    environment:
+      bootstrap.memory_lock: "true"
+      cluster.name: clearml
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      "ES_JAVA_OPTS": "-Xms512m -Xmx512m"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - clearml_elastic:/usr/share/elasticsearch/data
+    networks:
+      - ailab
+
+  fileserver:
+    image: clearml/server:latest
+    platform: linux/amd64
+    container_name: clearml-fileserver
+    command: [fileserver]
+    restart: unless-stopped
+    environment:
+      CLEARML__fileserver__delete__allow_batch: "true"
+    volumes:
+      - clearml_logs:/var/log/clearml
+      - clearml_fileserver:/mnt/fileserver
+      - clearml_config:/opt/clearml/config
+    ports:
+      - "8081:8081"
+    networks:
+      - ailab
+
+  mongo:
+    image: mongo:7.0.22
+    container_name: clearml-mongo
+    restart: unless-stopped
+    command: --setParameter internalQueryMaxBlockingSortMemoryUsageBytes=196100200
+    volumes:
+      - clearml_mongo_db:/data/db
+      - clearml_mongo_config:/data/configdb
+    networks:
+      - ailab
+
+  redis:
+    image: redis:7.4.1
+    container_name: clearml-redis
+    restart: unless-stopped
+    volumes:
+      - clearml_redis:/data
+    networks:
+      - ailab
+
+  webserver:
+    image: clearml/server:latest
+    platform: linux/amd64
+    container_name: clearml-webserver
+    command: [webserver]
+    restart: unless-stopped
+    depends_on:
+      - apiserver
+    ports:
+      - "8080:80"
+    networks:
+      - ailab
+
+  async_delete:
+    image: clearml/server:latest
+    platform: linux/amd64
+    container_name: clearml-async-delete
+    restart: unless-stopped
+    depends_on:
+      - apiserver
+      - redis
+      - mongo
+      - elasticsearch
+      - fileserver
+    entrypoint:
+      - python3
+      - -m
+      - jobs.async_urls_delete
+      - --fileserver-host
+      - http://fileserver:8081
+    environment:
+      CLEARML_ELASTIC_SERVICE_HOST: elasticsearch
+      CLEARML_ELASTIC_SERVICE_PORT: "9200"
+      CLEARML_MONGODB_SERVICE_HOST: mongo
+      CLEARML_MONGODB_SERVICE_PORT: "27017"
+      CLEARML_REDIS_SERVICE_HOST: redis
+      CLEARML_REDIS_SERVICE_PORT: "6379"
+      PYTHONPATH: /opt/clearml/apiserver
+      CLEARML__services__async_urls_delete__fileserver__url_prefixes: "[${CLEARML_FILES_HOST:-}]"
+    volumes:
+      - clearml_logs:/var/log/clearml
+      - clearml_config:/opt/clearml/config
+    networks:
+      - ailab
+
+  agent-services:
+    image: clearml/clearml-agent-services:latest
+    platform: linux/amd64
+    container_name: clearml-agent-services
+    restart: unless-stopped
+    privileged: true
+    depends_on:
+      - apiserver
+    entrypoint: >
+      bash -c "curl --retry 10 --retry-delay 10 --retry-connrefused 'http://apiserver:8008/debug.ping' && /usr/agent/entrypoint.sh"
+    environment:
+      CLEARML_HOST_IP: ${CLEARML_HOST_IP:-}
+      CLEARML_WEB_HOST: ${CLEARML_WEB_HOST:-}
+      CLEARML_API_HOST: http://apiserver:8008
+      CLEARML_FILES_HOST: ${CLEARML_FILES_HOST:-}
+      CLEARML_API_ACCESS_KEY: ${CLEARML_AGENT_ACCESS_KEY:-${CLEARML_API_ACCESS_KEY}}
+      CLEARML_API_SECRET_KEY: ${CLEARML_AGENT_SECRET_KEY:-${CLEARML_API_SECRET_KEY}}
+      CLEARML_AGENT_UPDATE_VERSION: ">=0.17.0"
+      CLEARML_WORKER_ID: clearml-services
+      CLEARML_AGENT_DOCKER_HOST_MOUNT: "${CLEARML_AGENT_MOUNT:-./data/clearml/agent:/root/.clearml}"
+      SHUTDOWN_IF_NO_ACCESS_KEY: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - clearml_agent:/root/.clearml
+    networks:
+      - ailab
+
+  # ---------- Evidently ----------
+  postgres:
+    image: postgres:16-alpine
+    container_name: evidently-postgres
+    environment:
+      POSTGRES_DB: evidently
+      POSTGRES_USER: evidently_user
+      POSTGRES_PASSWORD: evidently_password
+    volumes:
+      - evidently_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evidently_user -d evidently"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    ports:
+      - "5433:5432"
+    networks:
+      - ailab
+
+  evidently-service:
+    image: evidently/evidently-service:latest
+    platform: linux/amd64
+    container_name: evidently-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./evidently/postgres_config.yaml:/app/config.yaml:ro
+      - evidently_workspace:/app/workspace
+    command: ["--port", "8000", "--conf-path", "/app/config.yaml"]
+    environment:
+      EVIDENTLY_DEBUG: "0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/version')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ailab
+
+  # ---------- Runner (Soda + ClearML + Evidently clients; optional) ----------
+  runner:
+    build: ./runner
+    container_name: ailab-runner
+    volumes:
+      - ./soda:/app/soda:ro
+    env_file: .env
+    environment:
+      CLEARML_API_HOST: http://apiserver:8008
+      CLEARML_WEB_HOST: ${CLEARML_WEB_HOST:-}
+      EVIDENTLY_WORKSPACE: http://evidently-service:8000
+    command: ["sleep", "infinity"]
+    networks:
+      - ailab
+    profiles:
+      - tools
+
+  # ---------- Optional reverse proxy (uncomment to use) ----------
+  # proxy:
+  #   image: nginx:alpine
+  #   container_name: ailab-proxy
+  #   ports:
+  #     - "80:80"
+  #   volumes:
+  #     - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+  #   depends_on:
+  #     - webserver
+  #     - evidently-service
+  #   networks:
+  #     - ailab
+
+networks:
+  ailab:
+    driver: bridge
+
+volumes:
+  clearml_logs:
+  clearml_config:
+  clearml_fileserver:
+  clearml_elastic:
+  clearml_mongo_db:
+  clearml_mongo_config:
+  clearml_redis:
+  clearml_agent:
+  evidently_postgres:
+  evidently_workspace:

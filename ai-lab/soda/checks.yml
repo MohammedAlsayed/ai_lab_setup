@@ -1,0 +1,18 @@
+# SodaCL checks - run with: soda scan configuration.yml checks.yml
+# See https://docs.soda.io/soda-cl/soda-cl-overview.html
+# This example targets Evidently's Postgres; adjust dataset name to match your tables.
+
+# Checks for a generic table (create a table in Evidently DB or point to your dataset)
+# If Evidently has no custom tables yet, run against a table you create for testing.
+
+# Example: freshness and row count (uncomment and set your dataset/table)
+# dataset_name: your_schema.your_table
+# checks:
+#   - row_count > 0
+#   - freshness of updated_at < 1d
+
+# Minimal check that can run without existing tables: use a filter or skip until DB has tables
+# For a quick test with Postgres, you can check information_schema:
+dataset_name: information_schema.tables
+checks:
+  - row_count > 0
